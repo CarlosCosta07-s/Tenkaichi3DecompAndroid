@@ -1,0 +1,876 @@
+diff --git a/include/menu/menu_a.h b/include/menu/menu_a.h
+index 8bbc26f..4371346 100644
+--- a/include/menu/menu_a.h
++++ b/include/menu/menu_a.h
+@@ -171,7 +171,7 @@ extern MenuProgress *gProgress;
+ /* ---- MainMenu (menu_a.c) ---- */
+ 
+ #ifdef PORT
+-#define MAINMENU_ITEM_MAX 15 /* PC: "Tenkaichi Budokai Online" (11), the Mod Manager (12), Z Warriors (13) and Tag Team (14) are listed too */
++#define MAINMENU_ITEM_MAX 16 /* PC: "Tenkaichi Budokai Online" (11), the Mod Manager (12), Z Warriors (13) and Tag Team (14) are listed too */
+ #else
+ #define MAINMENU_ITEM_MAX 11
+ #endif
+diff --git a/port/src/gs/gs_gpu.c b/port/src/gs/gs_gpu.c
+index feda59e..32b1905 100644
+--- a/port/src/gs/gs_gpu.c
++++ b/port/src/gs/gs_gpu.c
+@@ -1624,6 +1624,7 @@ int Port_EscTake(void) {
+    the name). Opened and closed on the window's thread (Port_ImeApply); while it is up the letters come as text. */
+ static volatile int sImeWant;
+ static int sImeOn;
++static volatile int sImeReopen, sImeShown;
+ 
+ void Port_TextMode(int on) {
+     gPortTextMode = on;
+@@ -1635,11 +1636,24 @@ void Port_TextMode(int on) {
+ 
+ void Port_TextKeyboard(int on) {
+     sImeWant = on && gPortTextMode;
++    sImeReopen = sImeWant; /* (asked again: the phone's Back may have hidden it while the input stayed started) */
++}
++
++/* 1 while the device's keyboard is really up. */
++int Port_TextKeyboardShown(void) {
++    return sImeShown;
+ }
+ 
+ static void Port_ImeApply(void) {
+     int want = sImeWant && gPortTextMode;
+ 
++    if (sImeReopen && sWindow != NULL) {
++        sImeReopen = 0;
++        if (sImeOn) {
++            SDL_StopTextInput(sWindow);
++            sImeOn = 0;
++        }
++    }
+     if (want != sImeOn && sWindow != NULL) {
+         if (want) {
+             SDL_StartTextInput(sWindow);
+@@ -1648,6 +1662,11 @@ static void Port_ImeApply(void) {
+         }
+         sImeOn = want;
+     }
++#ifdef __ANDROID__
++    sImeShown = sImeOn && sWindow != NULL && SDL_ScreenKeyboardShown(sWindow);
++#else
++    sImeShown = sImeOn;
++#endif
+ }
+ 
+ int Port_TextRead(void) {
+diff --git a/port/src/gs/menu_text.c b/port/src/gs/menu_text.c
+index 370d24a..05d817c 100644
+--- a/port/src/gs/menu_text.c
++++ b/port/src/gs/menu_text.c
+@@ -2586,3 +2586,27 @@ int MenuText_HeadingMeasure(const char *text, int *cap, int *w, int *h, int *bas
+ uint8_t *MenuText_HeadingRender(const char *text, int *w, int *h) {
+     return MenuText_HeadingRenderKind(0, text, w, h);
+ }
++
++/* "Conquistas" in the main menu's own lettering (as Z Warriors' label). */
++int Port_MainItemLabelAch(int entry, int lit, int out) {
++    static unsigned char *pic[2];
++    static int made;
++    const uint8_t *e = (const uint8_t *)Port_Ptr((uint32_t)entry);
++    uint8_t *dst = (uint8_t *)Port_Ptr((uint32_t)out);
++    uint32_t clutAt;
++
++    if (!made) {
++        const char *data = getenv("BT3_DATA");
++        extern int Port_TagLang(void);
++        int l = Port_TagLang();
++
++        made = 1;
++        MenuLabels_MainItemNamed(data != NULL ? data : "gamedata", l == 1 ? "Conquistas" : l == 2 ? "Logros" : "Achievements", pic);
++    }
++    if (lit < 0 || lit > 1 || pic[lit] == NULL) {
++        return 0;
++    }
++    memcpy(&clutAt, e + 0x3C, 4);
++    MenuLabels_ItemPixels(pic[lit], (const uint8_t *)Port_Ptr(clutAt) + 0x60, dst);
++    return 1;
++}
+diff --git a/port/src/gs/ui.cpp b/port/src/gs/ui.cpp
+index 37a7b4c..b07346b 100644
+--- a/port/src/gs/ui.cpp
++++ b/port/src/gs/ui.cpp
+@@ -13,6 +13,7 @@
+ #include "imgui_impl_sdlgpu3.h"
+ #include "imgui_impl_opengl3.h"
+ #include "ui.h"
++#include "../port_ach.h"
+ #include "namefont.h"
+ #ifdef __ANDROID__
+ #include <jni.h>
+@@ -1436,6 +1437,26 @@ static const char *pad_source_name(int src) {
+     return other;
+ }
+ 
++static void achievements_tab(void) {
++    int n = Port_AchCount(), done = 0, cur, goal;
++    const char *name, *desc;
++
++    for (int i = 0; i < n; i++) {
++        done += Port_AchGet(i, &name, &desc, &cur, &goal);
++    }
++    ImGui::Text("%d de %d desbloqueadas", done, n);
++    ImGui::ProgressBar(n > 0 ? (float)done / (float)n : 0.0f, ImVec2(-1.0f, 0.0f), "");
++    for (int i = 0; i < n; i++) {
++        bool open = Port_AchGet(i, &name, &desc, &cur, &goal) != 0;
++        ImGui::Separator();
++        ImGui::TextColored(open ? ImVec4(1.0f, 0.82f, 0.3f, 1.0f) : ImVec4(0.6f, 0.62f, 0.7f, 1.0f), "%s %s", open ? "[OK]" : "[  ]", name);
++        ImGui::TextWrapped("%s", desc);
++        if (!open && goal > 1) {
++            ImGui::TextDisabled("%d / %d", cur, goal);
++        }
++    }
++}
++
+ static bool tab(const char *label, int index) {
+     ImGuiTabItemFlags flags = sForceTab == index ? ImGuiTabItemFlags_SetSelected : 0;
+     bool on = ImGui::BeginTabItem(label, NULL, flags);
+@@ -2554,7 +2575,7 @@ static void build(void) {
+         open = false;
+     }
+     if (sForceTab < 0 && (pad_pressed(ImGuiKey_GamepadL1) || pad_pressed(ImGuiKey_GamepadR1))) {
+-        const int tabCount = getenv("BT3_TAG_TEAM") ? 10 : 9; /* (Mods 8; the Tag Team's Mod Settings 9) */
++        const int tabCount = getenv("BT3_TAG_TEAM") ? 11 : 10; /* (Mods 8; Conquistas 9; the Tag Team's Mod Settings 10) */
+         sForceTab = (sTab + (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) ? tabCount - 1 : 1)) % tabCount;
+         sPadTab = true;
+     }
+@@ -2687,7 +2708,8 @@ static void build(void) {
+             if (tab("Misc", 6)) { misc_tab(); ImGui::EndTabItem(); }
+             if (tab("Online", 7)) { online_tab(); ImGui::EndTabItem(); }
+             if (tab("Mods", 8)) { ModsUi_Tab(); ImGui::EndTabItem(); }
+-            if (getenv("BT3_TAG_TEAM") && tab(Port_TagText("Mod Settings"), 9)) {
++            if (tab("Conquistas", 9)) { achievements_tab(); ImGui::EndTabItem(); }
++            if (getenv("BT3_TAG_TEAM") && tab(Port_TagText("Mod Settings"), 10)) {
+                 TagHud_Settings();
+                 ImGui::EndTabItem();
+             }
+diff --git a/port/src/plat_ach.c b/port/src/plat_ach.c
+new file mode 100644
+index 0000000..ea13a23
+--- /dev/null
++++ b/port/src/plat_ach.c
+@@ -0,0 +1,234 @@
++/* Conquistas (achievements). The game's thread counts and unlocks; the pause window only reads. */
++#include "port_ach.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++extern void Port_UiNotice(const char *text); /* gs/ui.cpp */
++
++enum { C_WINS, C_FIGHTS, C_STREAK, C_BEST, C_PERFECT, C_CLOSE, C_FAST, C_HARD, C_TEAM, C_TIME, C_WARRIOR,
++       C_STORY, C_STORYPCT, C_TOURNEY, C_WORLD, C_TOURNEYHARD, C_MISSION, C_COUNT };
++static const char *const kKey[C_COUNT] = {"wins", "fights", "streak", "best", "perfect", "close", "fast", "hard", "team", "time", "warrior",
++    "story", "storypct", "tourney", "world", "tourneyhard", "mission"};
++
++static const struct { const char *name, *desc; int counter, goal; } kAch[] = {
++    {"Primeiro Golpe", "Ven\303\247a uma luta", C_WINS, 1},
++    {"Guerreiro Z", "Ven\303\247a 10 lutas", C_WINS, 10},
++    {"Lenda Saiyajin", "Ven\303\247a 50 lutas", C_WINS, 50},
++    {"Treino sem Fim", "Termine 100 lutas", C_FIGHTS, 100},
++    {"Invicto", "Ven\303\247a 5 lutas seguidas", C_BEST, 5},
++    {"Perfeito", "Ven\303\247a 1 contra 1 sem perder vida", C_PERFECT, 1},
++    {"Por um Fio", "Ven\303\247a com 10% de vida ou menos (1 contra 1)", C_CLOSE, 1},
++    {"Rel\303\242mpago", "Nocauteie em menos de 30 segundos", C_FAST, 1},
++    {"Limite Superado", "Ven\303\247a a CPU no n\303\255vel m\303\241ximo", C_HARD, 1},
++    {"Uni\303\243o faz a For\303\247a", "Ven\303\247a com um time de 3 ou mais", C_TEAM, 1},
++    {"Contra o Rel\303\263gio", "Ven\303\247a quando o tempo acabar", C_TIME, 1},
++    {"Criador", "Salve um Z Warrior", C_WARRIOR, 1},
++    {"Come\303\247a a Hist\303\263ria", "Conclua 1 epis\303\263dio do modo hist\303\263ria", C_STORY, 1},
++    {"Guardi\303\243o da Terra", "Conclua 10 epis\303\263dios do modo hist\303\263ria", C_STORY, 10},
++    {"Meio do Caminho", "Conclua 50% do modo hist\303\263ria", C_STORYPCT, 50},
++    {"Lenda Completa", "Conclua 100% do modo hist\303\263ria", C_STORYPCT, 100},
++    {"Campe\303\243o do Torneio", "Ven\303\247a um torneio de artes marciais", C_TOURNEY, 1},
++    {"Melhor do Mundo", "Ven\303\247a o Torneio Mundial", C_WORLD, 1},
++    {"Veterano da Arena", "Ven\303\247a 10 torneios", C_TOURNEY, 10},
++    {"Campe\303\243o Supremo", "Ven\303\247a um torneio na dificuldade m\303\241xima", C_TOURNEYHARD, 1},
++    {"Primeira Miss\303\243o", "Conclua 1 miss\303\243o das 100", C_MISSION, 1},
++    {"Recruta", "Conclua 10 das 100 miss\303\265es", C_MISSION, 10},
++    {"Combatente", "Conclua 25 das 100 miss\303\265es", C_MISSION, 25},
++    {"Guerreiro de Elite", "Conclua 50 das 100 miss\303\265es", C_MISSION, 50},
++    {"For\303\247a Especial", "Conclua 75 das 100 miss\303\265es", C_MISSION, 75},
++    {"Mestre das 100 Miss\303\265es", "Conclua 100 das 100 miss\303\265es", C_MISSION, 100},
++};
++#define N ((int)(sizeof(kAch) / sizeof(kAch[0])))
++
++static int sVal[C_COUNT];
++static int sLoaded;
++
++static const char *path(void) {
++    const char *p = getenv("BT3_ACHIEVEMENTS");
++    return p != NULL && p[0] != '\0' ? p : "bt3_conquistas.txt";
++}
++
++static void load(void) {
++    char key[24];
++    int v, i;
++    FILE *f;
++
++    if (sLoaded) {
++        return;
++    }
++    sLoaded = 1;
++    if ((f = fopen(path(), "r")) == NULL) {
++        return;
++    }
++    while (fscanf(f, "%23s %d", key, &v) == 2) {
++        for (i = 0; i < C_COUNT; i++) {
++            if (strcmp(key, kKey[i]) == 0) {
++                sVal[i] = v < 0 ? 0 : v;
++            }
++        }
++    }
++    fclose(f);
++}
++
++static void save(void) {
++    char tmp[600];
++    int i;
++    FILE *f;
++
++    snprintf(tmp, sizeof(tmp), "%s.tmp", path());
++    if ((f = fopen(tmp, "w")) == NULL) {
++        return;
++    }
++    for (i = 0; i < C_COUNT; i++) {
++        fprintf(f, "%s %d\n", kKey[i], sVal[i]);
++    }
++    if (fclose(f) != 0) {
++        return;
++    }
++#ifdef _WIN32
++    remove(path());
++#endif
++    rename(tmp, path());
++}
++
++/* One line for everything that opened since `before`. */
++static void announce(const int *before) {
++    char line[240];
++    int i, n = 0, at = -1;
++
++    for (i = 0; i < N; i++) {
++        if (before[kAch[i].counter] < kAch[i].goal && sVal[kAch[i].counter] >= kAch[i].goal) {
++            at = at < 0 ? i : at;
++            n++;
++        }
++    }
++    if (n == 0) {
++        return;
++    }
++    if (n == 1) {
++        snprintf(line, sizeof(line), "Conquista: %s", kAch[at].name);
++    } else {
++        snprintf(line, sizeof(line), "Conquista: %s (+%d)", kAch[at].name, n - 1);
++    }
++    Port_UiNotice(line);
++}
++
++void Port_AchMatch(int won, int ko, int timeUp, int ticks, int hpPct, int hardest, int teamSize) {
++    int before[C_COUNT];
++
++    load();
++    memcpy(before, sVal, sizeof(before));
++    sVal[C_FIGHTS]++;
++    if (!won) {
++        sVal[C_STREAK] = 0;
++    } else {
++        sVal[C_WINS]++;
++        sVal[C_STREAK]++;
++        if (sVal[C_STREAK] > sVal[C_BEST]) {
++            sVal[C_BEST] = sVal[C_STREAK];
++        }
++        if (teamSize == 1 && hpPct >= 100) {
++            sVal[C_PERFECT] = 1;
++        }
++        if (teamSize == 1 && hpPct >= 0 && hpPct <= 10) {
++            sVal[C_CLOSE] = 1;
++        }
++        if (ko && ticks < 30 * 30) {
++            sVal[C_FAST] = 1;
++        }
++        if (hardest) {
++            sVal[C_HARD] = 1;
++        }
++        if (teamSize >= 3) {
++            sVal[C_TEAM] = 1;
++        }
++        if (timeUp) {
++            sVal[C_TIME] = 1;
++        }
++    }
++    save();
++    announce(before);
++}
++
++void Port_AchWarriorSaved(void) {
++    int before[C_COUNT];
++
++    load();
++    if (sVal[C_WARRIOR] != 0) {
++        return;
++    }
++    memcpy(before, sVal, sizeof(before));
++    sVal[C_WARRIOR] = 1;
++    save();
++    announce(before);
++}
++
++/* Keeps the highest value seen, so replaying old content never lowers progress. */
++static void raise_to(int counter, int value) {
++    if (value > sVal[counter]) {
++        sVal[counter] = value;
++    }
++}
++
++void Port_AchStory(int chaptersDone, int chaptersTotal) {
++    int before[C_COUNT];
++
++    load();
++    if (chaptersTotal <= 0 || chaptersDone < 0) {
++        return;
++    }
++    if (chaptersDone > chaptersTotal) {
++        chaptersDone = chaptersTotal;
++    }
++    memcpy(before, sVal, sizeof(before));
++    raise_to(C_STORY, chaptersDone);
++    raise_to(C_STORYPCT, (int)((long long)chaptersDone * 100 / chaptersTotal));
++    save();
++    announce(before);
++}
++
++void Port_AchTournament(int isWorld, int hardest) {
++    int before[C_COUNT];
++
++    load();
++    memcpy(before, sVal, sizeof(before));
++    sVal[C_TOURNEY]++;
++    if (isWorld) {
++        sVal[C_WORLD] = 1;
++    }
++    if (hardest) {
++        sVal[C_TOURNEYHARD] = 1;
++    }
++    save();
++    announce(before);
++}
++
++void Port_AchMissions(int cleared) {
++    int before[C_COUNT];
++
++    load();
++    memcpy(before, sVal, sizeof(before));
++    raise_to(C_MISSION, cleared > 100 ? 100 : cleared);
++    save();
++    announce(before);
++}
++
++int Port_AchCount(void) {
++    return N;
++}
++
++int Port_AchGet(int i, const char **name, const char **desc, int *cur, int *goal) {
++    int v;
++
++    load();
++    if (i < 0 || i >= N) {
++        return 0;
++    }
++    v = sVal[kAch[i].counter];
++    *name = kAch[i].name;
++    *desc = kAch[i].desc;
++    *goal = kAch[i].goal;
++    *cur = v < kAch[i].goal ? v : kAch[i].goal;
++    return v >= kAch[i].goal;
++}
+diff --git a/port/src/port_ach.h b/port/src/port_ach.h
+new file mode 100644
+index 0000000..5c164b7
+--- /dev/null
++++ b/port/src/port_ach.h
+@@ -0,0 +1,23 @@
++/* Conquistas (achievements): counted by the game, listed in the pause window. Saved beside the settings. */
++#ifndef PORT_ACH_H
++#define PORT_ACH_H
++#ifdef __cplusplus
++extern "C" {
++#endif
++/* A finished fight of player 1 (pad) against anyone. ticks: the battle clock, 30 a second. hpPct: what player 1
++   had left, -1 unknown. ko: ended by knock out. timeUp: by the clock. hardest: the foe at the top CPU level. */
++void Port_AchMatch(int won, int ko, int timeUp, int ticks, int hpPct, int hardest, int teamSize);
++void Port_AchWarriorSaved(void);
++/* Call when a story chapter is cleared (or the save is loaded) with the save's totals. */
++void Port_AchStory(int chaptersDone, int chaptersTotal);
++/* Call once when player 1 wins a tournament final. isWorld: World Martial Arts Tournament. */
++void Port_AchTournament(int isWorld, int hardest);
++/* Call with how many of the 100 missions are cleared in the save. */
++void Port_AchMissions(int cleared);
++int Port_AchCount(void);
++/* 1 if unlocked; cur / goal: the progress. */
++int Port_AchGet(int i, const char **name, const char **desc, int *cur, int *goal);
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff --git a/src/battle/battle.c b/src/battle/battle.c
+index 9af56f3..e5d9435 100644
+--- a/src/battle/battle.c
++++ b/src/battle/battle.c
+@@ -348,6 +348,55 @@ s32 Battle_DrawSplit(void) {
+     return 0;
+ }
+ 
++#ifdef PORT
++/* Conquistas (port/src/plat_ach.c): the frame the winner appears, player 1's fights only. Not training, demos,
++   replays, online or Tag Team. A rematch clears the result, so it counts again. */
++static void Battle_AchCheck(void) {
++    static s32 seen;
++    extern void Port_AchMatch(int won, int ko, int timeUp, int ticks, int hpPct, int hardest, int teamSize);
++    extern int Port_NetActive(void);
++    extern s32 BattleReplay_IsActive(void);
++    extern BtlClock *BtlSeq_GetClock(void);
++    extern void *BtlChar_FindBySide(s32 side);
++    BattleResult *res = Battle_GetResult();
++    BattleSetup *set = Battle_GetSetup();
++    s32 i, pct = -1, hardest = 0;
++    u8 *chr;
++
++    if (!(res->winner & (BTL_RESULT_WIN_P1 | BTL_RESULT_WIN_P2 | BTL_RESULT_DRAW))) {
++        seen = 0;
++        return;
++    }
++    if (seen) {
++        return;
++    }
++    seen = 1;
++    if (set->sides[0].control != BTL_CONTROL_PAD || set->rule.mode == BTL_MODE_TRAINING || set->rule.mode == BTL_MODE_DEMO ||
++        BattleReplay_IsActive() || Port_NetActive() || TagTeam_Active()) {
++        return;
++    }
++    if ((chr = (u8 *)BtlChar_FindBySide(0)) != NULL) { /* (the active member's health, as Cell Games reads it) */
++        s32 active = *(s32 *)(chr + 0x994);
++
++        if (active >= 0 && active < BTL_MEMBER_MAX) {
++            u8 *m = chr + 0x9A4 + active * 0xA4 + 0x40;
++            s32 hp = *(s32 *)m, max = *(s32 *)(m + 4);
++
++            if (max > 0) {
++                pct = hp >= max ? 100 : (s32)((s64)hp * 100 / max);
++                pct = pct == 100 && hp < max ? 99 : pct;
++            }
++        }
++    }
++    for (i = 0; i < set->sides[1].memberCount && i < BTL_MEMBER_MAX; i++) {
++        hardest |= set->sides[1].members[i].cpuLevel == BTL_CPU_LEVEL_MAX;
++    }
++    Port_AchMatch((res->winner & BTL_RESULT_WIN_P1) && !(res->winner & BTL_RESULT_WIN_P2), (res->reason & BTL_REASON_KO) != 0,
++                  (res->reason & BTL_REASON_TIME_UP) != 0, (int)BtlSeq_GetClock()->ticks, pct,
++                  set->sides[1].control == BTL_CONTROL_CPU && hardest, set->sides[0].memberCount);
++}
++#endif
++
+ /* Runs battle frames until the sequence reports the end; restarts the match when BATTLE_FLAG_RESTART is raised. */
+ void Battle_Loop(void) {
+     s32 draw;
+@@ -358,6 +407,9 @@ void Battle_Loop(void) {
+             Battle_Restart();
+             Battle_GetWork()->flags &= ~BATTLE_FLAG_RESTART;
+         }
++#ifdef PORT
++        Battle_AchCheck();
++#endif
+         Job_Run();
+         Gfx_BeginFrame();
+         if (!(Battle_GetWork()->flags & BATTLE_FLAG_PAUSE)) {
+diff --git a/src/menu/menu_a.c b/src/menu/menu_a.c
+index 14f6914..9cdd902 100644
+--- a/src/menu/menu_a.c
++++ b/src/menu/menu_a.c
+@@ -48,6 +48,9 @@ void MainMenu_PlateGoto(s32 idx,char *label);
+ #include "menu/tag_controllers.h"
+ #include "menu/tag_kit.h"
+ #include "../../port/src/gs/tag_net.h"
++#include "../../port/src/port_ach.h"
++#define MAINMENU_ACH 15 /* "Conquistas": label 19 (the fourth row of the third sheets), Data Center's icon */
++static s32 achOpen, achCur;
+ 
+ #define MAINMENU_TBO 11
+ static s32 tagPage, tagMode, presetPage;
+@@ -116,7 +119,7 @@ static void TagMenu_SettingChange(s32 row,s32 direction) {
+ void TagMenu_Request(s32 page) { tagPage=page; }
+ static s32 tag_icon(s32 item) {
+     static const s32 icons[6]={3,3,6,9,4,4};
+-    return tagPage>=4 ? 9 : tagPage==3 ? 3 : tagPage ? icons[item%6] : item==MAINMENU_TBO?4:item==13/*ZW: Dragon History's*/?0:item==14/*Tag Team*/?2:item==12/*Mod Manager*/?7:item;
++    return tagPage>=4 ? 9 : tagPage==3 ? 3 : tagPage ? icons[item%6] : item==MAINMENU_TBO?4:item==13/*ZW: Dragon History's*/?0:item==14/*Tag Team*/?2:item==12/*Mod Manager*/ || item==15/*Conquistas*/?7:item;
+ }
+ #define MM_ICON(item) tag_icon(item)
+ #define PORT_LABEL_RUN /* (PortLabelRun: port_tbo_label.h's, the same) */
+@@ -130,7 +133,7 @@ static s32 tag_icon(s32 item) {
+ #define MAINMENU_TAG 14 /* "Tag Team": the Tag Team mod's own item (label 18, the third row of the third sheets) */
+ #define MAINMENU_ZW 13 /* "Z Warriors" (menu/port_zw.c): listed after Evolution Z, label 17 (the second row of the third sheets) */
+ s32 gPortDuelRole; /* the Duel screens (progress mode 38) are open for a screen of the PC's: 2 the Mod Manager, 3 Z Warriors */
+-#define MM_LABEL(item) ((item) == MAINMENU_MOD_MANAGER ? 16 : (item) == MAINMENU_ZW ? 17 : (item) == MAINMENU_TAG ? 18 : (item)) /* whose label row an item shows */
++#define MM_LABEL(item) ((item) == MAINMENU_MOD_MANAGER ? 16 : (item) == MAINMENU_ZW ? 17 : (item) == MAINMENU_TAG ? 18 : (item) == MAINMENU_ACH ? 19 : (item)) /* whose label row an item shows */
+ 
+ /* A third label sheet for a plate state (slot 8: not chosen, 12: chosen): the movie takes a label's sheet as the
+    n-th entry behind the one in gMainMenu->tex[slot], so the two entries of the game are copied into a block with
+@@ -274,6 +277,79 @@ static void TagMenu_SetPage(s32 page) {
+     tmLockAt=0; /* (a lock belongs to the radar's page as it was) */
+     if(page==1) { if(tmRadarRow<0 || tmRadarRow>=TR_BALLS || tmRadarRow>=count) tmRadarRow=0; TagMenu_Goto(tmRadarRow); }
+ }
++static s32 PortMainMenu_WriteAch(u8 *tex, s32 row, s32 lit) {
++    extern s32 Port_MainItemLabelAch(s32 entry, s32 lit, s32 out);
++    static u8 index[512 * 0x20];
++    u8 *px = *(u8 **)(tex + 0x38) + 0x60;
++    s32 x, y;
++
++    if (!Port_MainItemLabelAch((s32)(u32)tex, lit, (s32)(u32)index)) return 0;
++    for (y = 0; y < 0x20; y++)
++        for (x = 0; x < 512; x++) px[PortMainMenu_PixelAt(x, row * 0x20 + y)] = index[y * 512 + x];
++    return 1;
++}
++
++/* Brings progress already in the memory card into the achievements. */
++static void AchMenu_Sync(void) {
++    static const s32 episodes[8] = { 3, 4, 7, 5, 16, 5, 4, 4 };
++    const u8 *save = (const u8 *)gSaveData;
++    s32 i, j, story = 0, missions = 0;
++
++    for (i = 0; i < 8; i++)
++        for (j = 0; j < episodes[i]; j++) story += (gSaveData->slot[i].val[1] >> j) & 1;
++    for (i = 0; i < 100; i++) missions += save[0x28C + i * 0xC] != 0; /* (the mission records' "cleared") */
++    Port_AchStory(story, 48);
++    Port_AchMissions(missions);
++}
++
++#define ACH_SHOWN 6
++static void AchMenu_Draw(void) {
++    const char *name, *desc;
++    s32 n = Port_AchCount(), first, i, cur, goal, done = 0;
++    char line[96];
++
++    for (i = 0; i < n; i++) done += Port_AchGet(i, &name, &desc, &cur, &goal);
++    sprintf(line, "CONQUISTAS  %d / %d", done, n);
++    Ps_Align(1);
++    Ps_Heading(256, Ps_TextTop(Tk_PY(130), 1.2f), line, 1.2f, 420, 0x80);
++    first = achCur - 2;
++    if (first > n - ACH_SHOWN) first = n - ACH_SHOWN;
++    if (first < 0) first = 0;
++    for (i = first; i < n && i < first + ACH_SHOWN; i++) {
++        s32 open = Port_AchGet(i, &name, &desc, &cur, &goal), on = i == achCur;
++        f32 y0 = Tk_PY(250.0f + 108.0f * (f32)(i - first)), y1 = y0 + Tk_PY(92), x0 = Tk_PX(260), x1 = Tk_PX(2450);
++
++        Tk_Region(x0, y0, x1, y1, TK_ROW, i);
++        Tk_Para(x0, y0, x1, y1, Tk_PY(92) * 0.4f,
++                on ? Ps_Rgba(255, 178, 40, 128) : Ps_Rgba(24, 44, 112, 120),
++                on ? Ps_Rgba(224, 92, 6, 128) : Ps_Rgba(8, 18, 70, 124));
++        Tk_Ball(x0 + Tk_PX(110), (y0 + y1) * 0.5f, Tk_PY(34), open ? i % 7 + 1 : 0);
++        Ps_Align(0);
++        Ps_Text(x0 + Tk_PX(220) - Tk_PX(0), Ps_TextTop((y0 + y1) * 0.5f, 0.8f), (char *)name, 0.8f, Tk_PX(1500), 1);
++        if (open) Ps_Copy(line, "OK!", sizeof(line));
++        else sprintf(line, "%d / %d", cur, goal);
++        Ps_Align(1);
++        Ps_Text(x1 - Tk_PX(230), Ps_TextTop((y0 + y1) * 0.5f, 0.74f), line, 0.74f, Tk_PX(320), 2);
++    }
++    Port_AchGet(achCur, &name, &desc, &cur, &goal); /* the talk box: what the chosen one asks */
++    Tk_Para(Tk_PX(260), Tk_PY(940), Tk_PX(2450), Tk_PY(1070), 2.0f, Ps_Rgba(14, 30, 92, 126), Ps_Rgba(4, 8, 36, 127));
++    Ps_Text(256, Ps_TextTop(Tk_PY(1005), 0.72f), (char *)desc, 0.72f, 420, 2);
++    Tk_Region(Tk_PX(1100), Tk_PY(1090), Tk_PX(1612), Tk_PY(1200), TK_PAD, PADG_TRIANGLE);
++    Ps_Text(256, Ps_TextTop(Tk_PY(1140), 0.7f), "VOLTAR", 0.7f, 120, 3);
++}
++
++static void AchMenu_Input(void) {
++    s32 n = Port_AchCount(), kind, value, pressed = gPad[0].gamePressed;
++
++    if (Tk_Tap(&kind, &value)) {
++        if (kind == TK_PAD) pressed |= value;
++        else if (kind == TK_ROW && value >= 0 && value < n) achCur = value;
++    }
++    if (gPad[0].gameRepeat & PADG_UP) { achCur = (achCur + n - 1) % n; Snd_PlaySe(1, 0); }
++    if (gPad[0].gameRepeat & PADG_DOWN) { achCur = (achCur + 1) % n; Snd_PlaySe(1, 0); }
++    if (pressed & (PADG_TRIANGLE | 0x400)) { achOpen = 0; Snd_PlaySe(1, 2); }
++}
++
+ static void TagMenu_Prepare(void) {
+     extern s32 Port_MainTagLabel(s32,s32,s32,s32);
+     s32 lit,row,x,y,ok=1;
+@@ -765,7 +841,7 @@ void MainMenu_Init(s32 section) {
+         if (i == 4 && !Port_NetMenuListed()) {
+             continue;
+         }
+-        if (i == MAINMENU_TBO || i == MAINMENU_MOD_MANAGER || i == MAINMENU_ZW || i == MAINMENU_TAG) { /* (listed after the game's they follow, below) */
++        if (i == MAINMENU_TBO || i == MAINMENU_MOD_MANAGER || i == MAINMENU_ZW || i == MAINMENU_TAG || i == MAINMENU_ACH) { /* (listed after the game's they follow, below) */
+             continue;
+         }
+ #else
+@@ -809,6 +885,14 @@ void MainMenu_Init(s32 section) {
+     /* Tag Team: the third row */
+     PortMainMenu_WriteTag(sPortSheetEnt[0] + 0x80, 2, 0);
+     PortMainMenu_WriteTag(sPortSheetEnt[1] + 0x80, 2, 1);
++#endif
++#ifdef PORT
++    achOpen = 0;
++    AchMenu_Sync();
++    /* listed only when its label could be made from the disc's letters */
++    if (PortMainMenu_WriteAch(sPortSheetEnt[0] + 0x80, 3, 0) && PortMainMenu_WriteAch(sPortSheetEnt[1] + 0x80, 3, 1)) {
++        gMainMenu->items[gMainMenu->itemCount++] = MAINMENU_ACH;
++    }
+ #endif
+     gMainMenu->top = gMainMenu->itemCount - 1;
+     for (i = 0; i < gMainMenu->itemCount; i++) {
+@@ -1146,6 +1230,7 @@ void MainMenu_Draw(void) {
+ #endif
+     MsgWin_Draw(0, 0, gMainMenu->voiceLine);
+ #ifdef PORT
++    if (achOpen) { Tk_Begin(); Tk_Backdrop(); AchMenu_Draw(); return; }
+     if(Port_TagAvailable()) {
+         Tk_Begin(); Ps_Align(1);
+         if(tagPage==3) TagSetup_Draw();
+@@ -1231,6 +1316,7 @@ static void TagMenu_RadarChoose(s32 item) {
+ /* Pad 0: up / down move the cursor (the ring scrolls at the ends), confirm enters a mode, cancel leaves. */
+ void MainMenu_Input(s32 *result) {
+ #ifdef PORT
++    if (achOpen) { AchMenu_Input(); return; }
+     { extern void Port_TagMenuTrace(s32,s32,s32,s32,s32,s32);
+       if(tagPage!=3) Port_TagMenuTrace(4,tagPage,TagMenu_Cur(),tagLabelsReady,gMainMenu->flash[0].flags,gPad[0].gamePressed); }
+     if(TagNet_HostMenu()) {
+@@ -1522,6 +1608,10 @@ void MainMenu_Input(s32 *result) {
+                 Snd_PlaySe(1, 2);
+             }
+             return;
++        case MAINMENU_ACH: /* drawn over this menu */
++            achOpen = 1;
++            Snd_PlaySe(1, 1);
++            return;
+         case MAINMENU_ZW: /* the Duel mode runs the Z Warriors screen (menu_g_b.c) */
+             gPortDuelRole = 3;
+             MAINMENU_COUNT();
+diff --git a/src/menu/menu_k_f.c b/src/menu/menu_k_f.c
+index 1455b01..a450662 100644
+--- a/src/menu/menu_k_f.c
++++ b/src/menu/menu_k_f.c
+@@ -1051,6 +1051,13 @@ void Bracket_GivePrizes(LBracket *b, s32 second) {
+     s32 value;
+     s32 i;
+ 
++#ifdef PORT
++    if (second == 0) { /* the champion's ceremony */
++        extern void Port_AchTournament(int isWorld, int hardest);
++
++        Port_AchTournament(LTOUR_PROG->tour == LTOUR_WORLD, LTOUR_PROG->level == 2);
++    }
++#endif
+     memset(b->reward, 0, sizeof(b->reward));
+     b->rewardCount = 0;
+     for (i = 0; i < LPRIZE_NUM; i++) {
+diff --git a/src/menu/menu_p_b.c b/src/menu/menu_p_b.c
+index 799df42..9932d4b 100644
+--- a/src/menu/menu_p_b.c
++++ b/src/menu/menu_p_b.c
+@@ -40,6 +40,13 @@ s32 MisResult_MarkCleared(s32 mission, s32 *count) {
+             (*count)++;
+         }
+     }
++#ifdef PORT
++    {
++        extern void Port_AchMissions(int cleared);
++
++        Port_AchMissions(*count);
++    }
++#endif
+     if (*count == P_MISSION_NUM && isNew) {
+         P_SAVE->ubFlags |= P_UBFLAG_ALL_MISSIONS;
+     }
+diff --git a/src/menu/port_zw.c b/src/menu/port_zw.c
+index ff94eb4..ec3dbf8 100644
+--- a/src/menu/port_zw.c
++++ b/src/menu/port_zw.c
+@@ -2258,6 +2258,7 @@ static void Zp_ColourTap(f32 x, f32 y);
+ static void Zp_PaintTap(f32 x, f32 y);
+ static s32 sZfTouch; /* (port_zw_touch.inc: the pad's focus on the touch screens) */
+ static void Kb_Tap(f32 x, f32 y); /* (port_zw_name.inc) */
++static void Zw_Swipe(void);
+ static void Zw_Touch(void) {
+     extern s32 Port_MenuTap(u32 out); /* port/src/gs/gs_input.c: the picture's 512 x 448 */
+     static s32 at[2];
+@@ -3175,6 +3176,11 @@ static void Ed_Save(void) {
+         sZw->previewDue = -1;
+         sZw->viewGen++;
+         Port_WarriorDraft(&sZw->w, 2);
++        {
++            extern void Port_AchWarriorSaved(void); /* port/src/plat_ach.c */
++
++            Port_AchWarriorSaved();
++        }
+         if (sZw->w.problem) { /* (why, said here: the user could not tell what went wrong, 2026-11-29) */
+             static char why[200], line[260];
+ 
+@@ -4598,6 +4604,7 @@ static void Kb_Switch(void) {
+     Snd_PlaySe(1, 0);
+ }
+ 
++static void Kn_Suggest(void);
+ static void Kb_Update(s32 live) {
+     Pad *pad = &gPad[0];
+     s32 k = sZw->keyCur;
+@@ -4638,7 +4645,9 @@ static void Kb_Update(s32 live) {
+         sZw->keyCur = k;
+         Snd_PlaySe(1, 0);
+     }
+-    if (pad->gamePressed & PADG_CROSS) {
++    if ((pad->gamePressed & PADG_SELECT) && sZw->nameWhich < 2) {
++        Kn_Suggest();
++    } else if (pad->gamePressed & PADG_CROSS) {
+         Kb_Press(k);
+     } else if (pad->gamePressed & PADG_SQUARE) {
+         s32 n = Ps_Len(sZw->text);
+@@ -9551,6 +9560,7 @@ static void Zw_Auto(void) {
+ #include "port_zw_online.inc"
+ #include "port_zw_shade.inc"
+ #include "port_zw_paint.inc"
++#include "port_zw_swipe.inc"
+ 
+ static void Zf_DrawBegin(void) {
+     sZfN = 0;
+@@ -9736,6 +9746,7 @@ s32 PortZw_Run(void) {
+             Zw_Auto();
+         }
+         if (live) {
++            Zw_Swipe();
+             Zw_Touch(); /* (the taps become presses, before whatever reads them) */
+         }
+         if (sZw->ask != ASK_NONE) {
+diff --git a/src/menu/port_zw_name.inc b/src/menu/port_zw_name.inc
+index 59815e8..9f46139 100644
+--- a/src/menu/port_zw_name.inc
++++ b/src/menu/port_zw_name.inc
+@@ -44,13 +44,34 @@ static char *Kn_Line(void) {
+                     "\302\241Ponle nombre a tu t\303\251cnica y gr\303\255talo fuerte! (Vac\303\255o: su nombre original.)");
+     }
+     if (sZw->nameWhich == 1) {
+-        return Kn_L("Um t\303\255tulo conta a sua hist\303\263ria antes mesmo da luta come\303\247ar!",
+-                    "A title tells your story before the fight even begins!",
+-                    "\302\241Un t\303\255tulo cuenta tu historia antes de que empiece el combate!");
++        return Kn_L("Sem ideias? Toque em mim (ou Select) que eu sugiro um t\303\255tulo!",
++                    "Out of ideas? Touch me (or Select) and I will suggest a title!",
++                    "\302\277Sin ideas? \302\241T\303\263came (o Select) y te sugiero un t\303\255tulo!");
+     }
+-    return Kn_L("Um nome forte desperta um poder ainda maior. Escolha com sabedoria!",
+-                "A strong name awakens an even greater power. Choose wisely!",
+-                "Un nombre fuerte despierta un poder a\303\272n mayor. \302\241Elige con sabidur\303\255a!");
++    return Kn_L("Sem ideias? Toque em mim (ou Select) que eu sugiro um nome!",
++                "Out of ideas? Touch me (or Select) and I will suggest a name!",
++                "\302\277Sin ideas? \302\241T\303\263came (o Select) y te sugiero un nombre!");
++}
++
++/* Shin's idea for a name or a title (plain ASCII, as the names' font). Back still cancels it. */
++static void Kn_Suggest(void) {
++    static const char *const kFirst[] = {"Nab", "Rab", "Pep", "Broc", "Kail", "Toma", "Mand", "Gin", "Cenor", "Aipo"};
++    static const char *const kEnd[] = {"ak", "on", "us", "ira", "eto", "ku", "ta", "ran", "lin", "zo"};
++    static const char *const kTitle[3][8] = {
++        {"Orgulho Saiyajin", "Lenda da Terra", "Sombra de Namek", "O Rival Eterno", "Fera Dourada", "Punho de Fogo", "Estrela Cadente", "Guerreiro de Elite"},
++        {"Saiyan Pride", "Legend of Earth", "Shadow of Namek", "The Eternal Rival", "Golden Beast", "Fist of Fire", "Falling Star", "Elite Warrior"},
++        {"Orgullo Saiyajin", "Leyenda de la Tierra", "Sombra de Namek", "El Rival Eterno", "Bestia Dorada", "Puno de Fuego", "Estrella Fugaz", "Guerrero de Elite"}};
++    static u32 seed;
++    extern int Port_TagLang(void);
++    s32 l = Port_TagLang();
++
++    seed = (seed + (u32)sZw->frames + 1u) * 1103515245u + 12345u;
++    if (sZw->nameWhich == 0) {
++        sprintf(sZw->text, "%s%s", kFirst[(seed >> 8) % 10u], kEnd[(seed >> 20) % 10u]);
++    } else {
++        Ps_Copy(sZw->text, kTitle[l == 1 ? 0 : l == 2 ? 2 : 1][(seed >> 16) % 8u], sizeof(sZw->text));
++    }
++    Snd_PlaySe(1, 1);
+ }
+ 
+ static void Kb_DrawNew(void) {
+@@ -214,13 +235,18 @@ static void Kb_DrawNew(void) {
+ static void Kb_Tap(f32 x, f32 y) {
+     s32 r, c, i;
+     extern void Port_TextKeyboard(int on); /* port/src/gs/gs_gpu.c */
++    extern int Port_TextKeyboardShown(void);
+ 
+     if (x >= 290.0f && x <= 1368.0f && y >= 290.0f && y <= 449.0f) { /* the name: the phone's own keyboard, open or closed */
+-        sKnIme = !sKnIme;
++        sKnIme = !Port_TextKeyboardShown();
+         Port_TextKeyboard(sKnIme);
+         Snd_PlaySe(1, 0);
+         return;
+     }
++    if (sZw->nameWhich < 2 && x >= 1930.0f && y >= 190.0f && y <= 975.0f) { /* Shin: he thinks of one */
++        Kn_Suggest();
++        return;
++    }
+ 
+     for (r = 0; r < KB_KEYS / KB_COLS; r++) {
+         for (c = 0; c < KB_COLS; c++) {
+diff --git a/src/menu/port_zw_swipe.inc b/src/menu/port_zw_swipe.inc
+new file mode 100644
+index 0000000..ce64b17
+--- /dev/null
++++ b/src/menu/port_zw_swipe.inc
+@@ -0,0 +1,56 @@
++/* Z Warriors by swipe (Android): sideways in the editor changes the tab (or the page of all the options); on the
++   fighter picker's bar, sideways walks the fighters and up / down changes the row. A dragged finger is never a tap
++   (TouchPadView). Distances in the picture's 512 x 448. Included by port_zw.c. */
++#define SW_TAB 70  /* one tab per gesture */
++#define SW_CARD 36 /* one fighter each */
++#define SW_ROW 34
++
++static void Zw_Swipe(void) {
++    extern s32 Port_MenuScroll(u32 out); /* port/src/gs/gs_input.c */
++    static s32 sc[4], ox, oy, ax, ay, used, idle;
++    s32 dir;
++
++    idle = idle < 99 ? idle + 1 : 99;
++    if (!Port_MenuScroll((u32)sc)) {
++        return;
++    }
++    if (idle > 45 || sc[0] != ox || sc[1] != oy) { /* another gesture */
++        ox = sc[0], oy = sc[1];
++        ax = ay = used = 0;
++    }
++    idle = 0;
++    if (sZw->ask != ASK_NONE || sZw->saving) {
++        return;
++    }
++    ax += sc[2];
++    ay += sc[3];
++    if (sZw->mode == ZW_EDIT) {
++        if (used || (ax < SW_TAB && ax > -SW_TAB) || (ax < 0 ? -ax : ax) < 2 * (ay < 0 ? -ay : ay)) {
++            return;
++        }
++        used = 1;
++        dir = ax < 0 ? 1 : -1; /* (to the left: the next one) */
++        if (sZtPage != 0 && sZtPage + dir >= 1 && sZtPage + dir < Zt_Pages()) {
++            sZtPage += dir;
++        } else {
++            sZw->tab = (sZw->tab + dir + 4) % 4;
++            sZtPage = sZtPage == 0 ? 0 : dir > 0 ? 1 : Zt_Pages() - 1;
++        }
++        sZw->tabT = 0;
++        sZw->rest = 0;
++        sZtBar = -1;
++        sZfFinger = 1;
++        Snd_PlaySe(1, 0);
++    } else if (sZw->mode == ZW_PICK && sZw->pickStage != 1 &&
++               (f32)oy / Mx_Y(1.0f) * (1080.0f / MX_H) >= 860.0f) { /* (begun on the bar) */
++        Zt_PkSync();
++        Zb_Grid();
++        if (ax >= SW_CARD || ax <= -SW_CARD) {
++            Zb_Move(ax < 0 ? 1 : -1, 0); /* (the row follows the finger) */
++            ax = ay = 0;
++        } else if (ay >= SW_ROW || ay <= -SW_ROW) {
++            Zb_Move(0, ay < 0 ? 1 : -1);
++            ax = ay = 0;
++        }
++    }
++}
